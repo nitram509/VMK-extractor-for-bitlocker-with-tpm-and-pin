@@ -34,6 +34,18 @@ class TestPulseViewTpmTransactionReader(TestCase):
         assert reader.messages[1].direction == "Read"
         assert reader.messages[2].direction == "Write"
 
+    def test_find_transactions(self):
+        """
+            The test file 'dslogic-tpm-pin.csv' originates from
+            https://github.com/en4rab/SPITkey/blob/ad80b2070e754a452927c5f13822b5d74cc0419f/testdata/dslogic-TPMandPIN/dslogic-tpm-pin.csv
+        """
+        test_data = self._load_test_data("dslogic-tpm-pin.csv")
+        reader = PulseViewTpmTransactionReader(test_data)
+
+        transactions = reader.find_transactions()
+
+        assert len(transactions) == 58
+
     @staticmethod
     def _load_test_data(filename: str) -> List[str]:
         full_name = Path(os.path.dirname(__file__)) / "test-tpm-transactions" / filename
