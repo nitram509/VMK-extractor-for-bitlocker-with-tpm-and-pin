@@ -3,6 +3,8 @@ import re
 from binascii import hexlify
 from typing import List, Union, Iterable, Optional
 
+import click
+
 from tpmstream.common.object import events_to_obj
 from tpmstream.io.binary.marshal import marshal as tpm_marshal
 from tpmstream.spec.commands import Command, Response
@@ -50,23 +52,48 @@ class Transaction:
     response: Response = None
     command_message: TpmMessage = None
     response_message: TpmMessage = None
+    broken: bool = False
+    command_parse_error: Optional[Exception] = None
+    response_parse_error: Optional[Exception] = None
 
     def __init__(self, command: TpmMessage, response: TpmMessage) -> None:
         self.command_message = command
         self.response_message = response
+        try:
+            events = tpm_marshal(tpm_type=Command, buffer=self.command_message.raw_data)
+            self.command = events_to_obj(events)
+        except Exception as e:
+            self.broken = True
+            self.command_parse_error = e
+            click.echo(f"WARNING: command parsing failed: {e}")
 
-        events = tpm_marshal(tpm_type=Command, buffer=self.command_message.raw_data)
-        self.command = events_to_obj(events)
-
-        events = tpm_marshal(tpm_type=Response, buffer=self.response_message.raw_data,
-                             command_code=self.command.commandCode)
-        self.response = events_to_obj(events, command_code=self.command.commandCode)
+        if not self.broken:
+            try:
+                events = tpm_marshal(tpm_type=Response, buffer=self.response_message.raw_data,
+                                     command_code=self.command.commandCode)
+                self.response = events_to_obj(events, command_code=self.command.commandCode)
+            except Exception as e:
+                self.broken = True
+                self.command_parse_error = e
+                click.echo(f"WARNING: response parsing failed: {e}")
 
     def __repr__(self) -> str:
-        return f"""Transaction Command Code : {self.command.commandCode}
+        if not self.broken:
+            m = f"""Transaction Command Code : {self.command.commandCode}
 Command (id,time,raw)    : {self.command_message.start_id}, {self.command_message.start_time}, {hexlify(bytes(self.command_message.raw_data)).decode('utf-8')}
 Response (id,time,raw)   : {self.response_message.start_id}, {self.response_message.start_time}, {hexlify(bytes(self.response_message.raw_data)).decode('utf-8')}
 """
+        else:
+            m = f"Broken Transaction!      : {self.command.commandCode if self.command else 'command missing'}\n"
+            if self.command_parse_error:
+                m += f"Command parsing error    : {self.command_parse_error}\n"
+            else:
+                m += f"Command (id,time,raw)    : {self.command_message.start_id}, {self.command_message.start_time}, {hexlify(bytes(self.command_message.raw_data)).decode('utf-8')}"
+            if self.response_parse_error:
+                m += f"Response parsing error   : {self.response_parse_error}\n"
+            else:
+                m += f"Response (id,time,raw)   : {self.response_message.start_id}, {self.response_message.start_time}, {hexlify(bytes(self.response_message.raw_data)).decode('utf-8')}"
+        return m
 
 
 class PulseViewTpmTransactionReader:
@@ -97,7 +124,7 @@ class PulseViewTpmTransactionReader:
         """
         messages = []
         message: Optional[TpmMessage] = None
-        for idx, csv_row in enumerate(csv_reader):
+        for line_no, csv_row in enumerate(csv_reader):
             if len(csv_row) < 3:
                 continue  # skip emtpy lines
             id_str, time_str, tpm_tx_str = csv_row
@@ -114,6 +141,10 @@ class PulseViewTpmTransactionReader:
 
             if str(tpm_tx_str).startswith("Register:"):
                 register = tpm_tx_str[len("Register:"):].strip()
+                if message.register is not None:
+                    click.echo(
+                        f"WARNING: double setting of register not allowed, and ignored, see line #{line_no}: {id_str},{time_str},{tpm_tx_str}")
+                    continue
                 message.set_register(register)
                 continue  # next line
 
